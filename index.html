@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>National School System - Management Portal</title>
+    
+    <!-- PWA & Desktop App Standalone Configuration -->
+    <link rel="manifest" href="./manifest.json" />
+    <meta name="theme-color" content="#1B2D5B" />
+    
+    <!-- Chrome / Android / Edge Desktop Standalone -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="National School System" />
+    
+    <!-- iOS Safari Desktop & Standalone -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="National School System" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+
+    <!-- Favicons -->
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png" />
+
+    <!-- Microsoft Windows Tile -->
+    <meta name="msapplication-TileColor" content="#1B2D5B" />
+    <meta name="msapplication-TileImage" content="./icon-192.png" />
+    <meta name="msapplication-navbutton-color" content="#1B2D5B" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+    <script>
+      // Register Service Worker for Desktop App installation support
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker
+            .register('./sw.js')
+            .then((reg) => {
+              console.log('PWA Service Worker registered:', reg.scope);
+            })
+            .catch((err) => {
+              console.warn('PWA Service Worker registration failed:', err);
+            });
+        });
+      }
+    </script>
+  </body>
+</html>

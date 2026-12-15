@@ -1,0 +1,280 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700;800&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer utilities {
+
+  /* Printable styles targeting print preview */
+  @media print {
+    @page a6-landscape {
+      size: A6 landscape;
+      margin: 0;
+    }
+
+    html:has(body.print-a6-active),
+    body.print-a6-active {
+      page: a6-landscape;
+      width: 148mm !important;
+      height: 105mm !important;
+      max-height: 105mm !important;
+      overflow: hidden !important;
+    }
+
+    body.print-a6-active #root {
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 148mm !important;
+      height: 105mm !important;
+      overflow: hidden !important;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* Hide sidebar and main only for non-attendance print contexts */
+    body:not(.print-attendance-active) #sidebar,
+    body:not(.print-attendance-active) main {
+      display: none !important;
+    }
+
+    /* Scoped rules for Receipt Print (A6) */
+    body.print-a6-active #school-fee-app>*:not(#print-overlay) {
+      display: none !important;
+    }
+
+    body.print-a6-active #school-fee-app {
+      display: block !important;
+      position: fixed !important;
+      top: 0 !important;
+      left: 0 !important;
+      background: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 148mm !important;
+      height: 105mm !important;
+      overflow: hidden !important;
+    }
+
+    body.print-a6-active #print-overlay {
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      width: 148mm !important;
+      height: 105mm !important;
+      background: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      display: block !important;
+      overflow: hidden !important;
+    }
+
+    body.print-a6-active #print-overlay>div {
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      background: none !important;
+      border: none !important;
+      box-shadow: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 148mm !important;
+      height: 105mm !important;
+      max-width: 148mm !important;
+      display: block !important;
+      overflow: hidden !important;
+    }
+
+    body.print-a6-active #print-overlay>div>*:not(#printable-receipt-card) {
+      display: none !important;
+    }
+
+    body.print-a6-active #printable-receipt-card {
+      display: block !important;
+      position: absolute !important;
+      left: 25.5mm !important;
+      top: -17.5mm !important;
+      width: 97mm !important;
+      height: 140mm !important;
+      border: 1px solid #cbd5e1 !important;
+      border-radius: 12px !important;
+      background-color: #ffffff !important;
+      padding: 6mm !important;
+      margin: 0 !important;
+      box-sizing: border-box;
+      overflow: hidden;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+      transform: rotate(-90deg) !important;
+      transform-origin: center center !important;
+      page-break-after: avoid !important;
+      break-after: avoid !important;
+    }
+
+    /* Scoped rules for Student Registry Print (A4) */
+    body.print-registry-active #school-fee-app>*:not(#printable-student-registry) {
+      display: none !important;
+    }
+
+    body.print-registry-active #school-fee-app {
+      display: block !important;
+      background: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100% !important;
+    }
+
+    body.print-registry-active #printable-student-registry {
+      display: block !important;
+      width: 100% !important;
+      background-color: #ffffff !important;
+      padding: 15mm !important;
+      box-sizing: border-box;
+    }
+
+    /* Scoped rules for Fee History Print (A4) */
+    body.print-history-active #school-fee-app>*:not(#print-overlay) {
+      display: none !important;
+    }
+
+    body.print-history-active #school-fee-app {
+      display: block !important;
+      background: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100% !important;
+    }
+
+    body.print-history-active #print-overlay {
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      width: 100% !important;
+      background: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      display: block !important;
+    }
+
+    body.print-history-active #print-overlay>div {
+      position: absolute !important;
+      left: 0 !important;
+      top: 0 !important;
+      background: none !important;
+      border: none !important;
+      box-shadow: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      display: block !important;
+    }
+
+    body.print-history-active #print-overlay>div>*:not(#printable-receipt-card) {
+      display: none !important;
+    }
+
+    body.print-history-active #printable-receipt-card {
+      display: block !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      border: 1px solid #cbd5e1 !important;
+      border-radius: 12px !important;
+      background-color: #ffffff !important;
+      padding: 15mm !important;
+      margin: 0 !important;
+      box-sizing: border-box;
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* ======================================
+       Scoped rules for Attendance Report Print (Landscape A4)
+       ====================================== */
+
+    /* Root app container: must be block and allow overflow for print */
+    body.print-attendance-active #school-fee-app {
+      display: block !important;
+      height: auto !important;
+      min-height: 0 !important;
+      overflow: visible !important;
+      background: white !important;
+      padding: 0 !important;
+      margin: 0 !important;
+    }
+
+    /* Hide the sidebar (aside) */
+    body.print-attendance-active #school-fee-app > aside {
+      display: none !important;
+    }
+
+    /* Make main area block-level and scrollable overflow reset */
+    body.print-attendance-active main {
+      display: block !important;
+      height: auto !important;
+      overflow: visible !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100% !important;
+      max-width: none !important;
+    }
+
+    /* Hide the top header bar */
+    body.print-attendance-active main > header {
+      display: none !important;
+    }
+
+    /* Make the section content area block */
+    body.print-attendance-active main > section {
+      display: block !important;
+      height: auto !important;
+      overflow: visible !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      flex: none !important;
+    }
+
+    /* Hide all direct children of section except the one containing attendance report */
+    body.print-attendance-active main > section > *:not(:has(#printable-attendance-report)) {
+      display: none !important;
+    }
+
+    /* Show the motion.div wrapper containing attendance report */
+    body.print-attendance-active main > section > *:has(#printable-attendance-report) {
+      display: block !important;
+      height: auto !important;
+      overflow: visible !important;
+      max-width: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    /* Show the printable attendance report itself */
+    body.print-attendance-active #printable-attendance-report {
+      display: block !important;
+      width: 100% !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    body.print-attendance-active {
+      background-color: white !important;
+      margin: 0;
+      padding: 0;
+    }
+
+    body.print-attendance-active * {
+      transform: none !important;
+    }
+  }
+}

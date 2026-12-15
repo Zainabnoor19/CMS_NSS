@@ -1,0 +1,71 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "Student Enrollment and Fees Record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "STU-... formatted unique ID" },
+        "name": { "type": "string", "description": "Full name of the student" },
+        "fatherName": { "type": "string" },
+        "dateOfBirth": { "type": "string", "format": "date" },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "classGrade": { "type": "string" },
+        "section": { "type": "string", "enum": ["A", "B", "C"] },
+        "studentMobile": { "type": "string" },
+        "guardianName": { "type": "string" },
+        "parentMobile": { "type": "string" },
+        "parentEmail": { "type": "string" },
+        "address": { "type": "string" },
+        "admissionDate": { "type": "string", "format": "date" },
+        "paidMonths": {
+          "type": "object",
+          "description": "Lookup map of monthly payment records"
+        }
+      },
+      "required": ["id", "name", "fatherName", "classGrade", "section", "parentMobile", "paidMonths"]
+    },
+    "FeePayment": {
+      "title": "Fee Payment Log",
+      "description": "An individual fee payment transaction",
+      "type": "object",
+      "properties": {
+        "receiptNo": { "type": "string", "description": "RCP-... formatted receipt number" },
+        "studentId": { "type": "string" },
+        "academicYear": { "type": "number" },
+        "month": { "type": "string" },
+        "tuitionFee": { "type": "number" },
+        "transportFee": { "type": "number" },
+        "examFee": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "Cheque", "Online"] },
+        "paymentDate": { "type": "string", "format": "date" },
+        "remarks": { "type": "string" }
+      },
+      "required": ["receiptNo", "studentId", "academicYear", "month", "totalPaid", "paymentMethod", "paymentDate"]
+    },
+    "ReceiptCounter": {
+      "title": "Receipt Counter",
+      "description": "Auto-incrementing counters",
+      "type": "object",
+      "properties": {
+        "lastNumber": { "type": "number" }
+      },
+      "required": ["lastNumber"]
+    }
+  },
+  "firestore": {
+    "students/{studentId}": {
+      "schema": "Student",
+      "description": "Registered students in the school"
+    },
+    "payments/{paymentId}": {
+      "schema": "FeePayment",
+      "description": "Secure logs of all fee payments"
+    },
+    "counters/{counterId}": {
+      "schema": "ReceiptCounter",
+      "description": "Database system sequences/counters"
+    }
+  }
+}

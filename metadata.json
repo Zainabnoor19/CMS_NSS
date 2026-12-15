@@ -1,0 +1,6 @@
+{
+  "name": "School Fee Management System",
+  "description": "A clean, modern, and professional Pakistani school fee management application with fee submission, student search, student records, and admission functions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
