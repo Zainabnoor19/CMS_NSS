@@ -319,22 +319,26 @@ const getNextClass = (currentClass: string): string | null => {
 
 export default function App() {
   // --- AUTHENTICATION STATE ---
-  const [currentUser, setCurrentUser] = useState<{ email: string; role: 'super_admin' | 'regular_admin' } | null>(() => {
-    const stored = localStorage.getItem('khyber_academy_session');
-    if (stored) {
-      try {
-        return JSON.parse(stored);
-      } catch {
-        return null;
-      }
+const [currentUser, setCurrentUser] = useState<{ email: string; role: 'super_admin' | 'regular_admin'; user_id?: string } | null>(() => {
+  const stored = localStorage.getItem('khyber_academy_session');
+  if (stored) {
+    try {
+      return JSON.parse(stored);
+    } catch {
+      return null;
     }
-    return null;
-  });
+  }
+  return null;
+});
 
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
+const [currentSchoolId, setCurrentSchoolId] = useState<string | null>(() => {
+  return localStorage.getItem('khyber_school_id');
+});
+
+const [loginEmail, setLoginEmail] = useState('');
+const [loginPassword, setLoginPassword] = useState('');
+const [loginError, setLoginError] = useState('');
+const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // --- APPLICATION STATE ---
   const [students, setStudents] = useState<Student[]>(INITIAL_STUDENTS);
@@ -581,12 +585,12 @@ export default function App() {
   //   };
   // }, []);
 
-  // --- SUPABASE DATA LOAD ---
+// --- SUPABASE DATA LOAD ---
 useEffect(() => {
   let active = true;
 
   async function loadAllData() {
-    if (!isFirebaseConfigured) return;
+    if (!isFirebaseConfigured || !currentSchoolId) return;
 
     try {
       await ensureDatabaseConnection();
@@ -594,26 +598,29 @@ useEffect(() => {
       console.error('Supabase connection failed:', err);
     }
 
-    // Students load karo
+    // Students load karo — sirf apne school ke
     const { data: studentsData, error: studentsErr } = await supabase
       .from('students')
-      .select('*');
+      .select('*')
+      .eq('school_id', currentSchoolId);
     if (active && !studentsErr && studentsData) {
       setStudents(studentsData as Student[]);
     }
 
-    // Staff load karo
+    // Staff load karo — sirf apne school ka
     const { data: staffData, error: staffErr } = await supabase
       .from('staff')
-      .select('*');
+      .select('*')
+      .eq('school_id', currentSchoolId);
     if (active && !staffErr && staffData) {
       setStaff(staffData as Staff[]);
     }
 
-    // Payments load karo
+    // Payments load karo — sirf apne school ke
     const { data: paymentsData, error: paymentsErr } = await supabase
       .from('payments')
-      .select('*');
+      .select('*')
+      .eq('school_id', currentSchoolId);
     if (active && !paymentsErr && paymentsData) {
       setPayments(paymentsData as FeePayment[]);
     }
@@ -624,7 +631,7 @@ useEffect(() => {
   return () => {
     active = false;
   };
-}, []);
+}, [currentSchoolId]);
 
   // Auto-redirect if regular admin lands on restricted tabs
   useEffect(() => {
@@ -633,31 +640,58 @@ useEffect(() => {
     }
   }, [currentUser, activeTab]);
 
-  const handleManualLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError('');
-    setIsLoggingIn(true);
+ const handleManualLogin = async (e: React.FormEvent) => {
+  e.preventDefault();
+  setLoginError('');
+  setIsLoggingIn(true);
 
-    setTimeout(() => {
-      const emailLower = loginEmail.trim().toLowerCase();
-      const pwd = loginPassword;
+  try {
+    // 1. Supabase Auth se login karo
+    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+      email: loginEmail.trim().toLowerCase(),
+      password: loginPassword
+    });
 
-      if (emailLower === 'superadmin@national.edu' && pwd === 'superpassword123') {
-        const session = { email: 'superadmin@national.edu', role: 'super_admin' as const };
-        localStorage.setItem('khyber_academy_session', JSON.stringify(session));
-        setCurrentUser(session);
-        setToastMessage({ type: 'success', text: 'Welcome back, Super Admin!' });
-      } else if (emailLower === 'admin@national.edu' && pwd === 'adminpassword123') {
-        const session = { email: 'admin@national.edu', role: 'regular_admin' as const };
-        localStorage.setItem('khyber_academy_session', JSON.stringify(session));
-        setCurrentUser(session);
-        setToastMessage({ type: 'success', text: 'Welcome back, Admin!' });
-      } else {
-        setLoginError('Invalid email or password combination.');
-      }
+    if (authError || !authData.user) {
+      setLoginError('Invalid email or password combination.');
       setIsLoggingIn(false);
-    }, 600);
-  };
+      return;
+    }
+
+    // 2. User ka school_id nikalo
+    const { data: userSchoolData, error: schoolError } = await supabase
+      .from('user_schools')
+      .select('school_id, role')
+      .eq('user_id', authData.user.id)
+      .eq('is_active', true)
+.maybeSingle();  
+
+    if (schoolError || !userSchoolData) {
+      setLoginError('No school assigned to this account. Contact admin.');
+      setIsLoggingIn(false);
+      return;
+    }
+
+    // 3. Session save karo
+    const session = {
+      email: authData.user.email || loginEmail,
+      role: userSchoolData.role === 'school_admin' ? 'super_admin' as const : 'regular_admin' as const,
+      user_id: authData.user.id
+    };
+
+    localStorage.setItem('khyber_academy_session', JSON.stringify(session));
+    localStorage.setItem('khyber_school_id', userSchoolData.school_id);
+
+    setCurrentUser(session);
+    setCurrentSchoolId(userSchoolData.school_id);
+    setToastMessage({ type: 'success', text: 'Welcome back!' });
+  } catch (err: any) {
+    console.error('Login error:', err);
+    setLoginError('Login failed. Please try again.');
+  } finally {
+    setIsLoggingIn(false);
+  }
+};
 
 
 
@@ -773,6 +807,8 @@ useEffect(() => {
     if (paymentsErr) throw paymentsErr;
 
     setSelectedStudentIds([]);
+    setStudents(prev => prev.filter(s => !selectedStudentIds.includes(s.id)));
+
     setToastMessage({
       type: 'success',
       text: `Successfully deleted ${selectedStudentIds.length} student(s) and their payment history records.`
@@ -1421,20 +1457,21 @@ useEffect(() => {
     const formattedId = getNextStaffId(staff);
 
     const newStaff: Staff = {
-      id: formattedId,
-      name: admStaffFullName.trim(),
-      fatherName: admStaffFatherName.trim(),
-      dateOfBirth: admStaffDob,
-      gender: admStaffGender,
-      designation: admStaffDesignation,
-      department: admStaffDepartment,
-      mobile: admStaffMobile.trim(),
-      emergencyName: admStaffEmergencyName.trim(),
-      emergencyMobile: admStaffEmergencyMobile.trim(),
-      email: admStaffEmail.trim() || undefined,
-      address: admStaffAddress.trim(),
-      joiningDate: admStaffJoiningDate
-    };
+  id: formattedId,
+  name: admStaffFullName.trim(),
+  fatherName: admStaffFatherName.trim(),
+  dateOfBirth: admStaffDob,
+  gender: admStaffGender,
+  designation: admStaffDesignation,
+  department: admStaffDepartment,
+  mobile: admStaffMobile.trim(),
+  emergencyName: admStaffEmergencyName.trim(),
+  emergencyMobile: admStaffEmergencyMobile.trim(),
+  email: admStaffEmail.trim() || undefined,
+  address: admStaffAddress.trim(),
+  joiningDate: admStaffJoiningDate,
+  school_id: currentSchoolId || undefined
+};
 
     // const saveToDb = async () => {
     //   if (isFirebaseConfigured && db) {
@@ -1467,10 +1504,12 @@ useEffect(() => {
 
     saveToDb();
 
-    setToastMessage({
-      type: 'success',
-      text: `Staff ${admStaffFullName} has been registered successfully! Staff ID is: ${formattedId}`
-    });
+setStaff(prev => [...prev, newStaff]);
+
+setToastMessage({
+  type: 'success',
+  text: `Staff ${admStaffFullName} has been registered successfully! Staff ID is: ${formattedId}`
+});
 
     clearStaffForm();
     setActiveTab('staff_list');
@@ -1598,6 +1637,7 @@ useEffect(() => {
     }
 
     setSelectedStaffIds([]);
+    setStaff(prev => prev.filter(s => !selectedStaffIds.includes(s.id)));
     setToastMessage({
       type: 'success',
       text: `Successfully deleted ${selectedStaffIds.length} staff member(s).`
@@ -1697,22 +1737,23 @@ useEffect(() => {
 
     // Construct new student
     const newStudent: Student = {
-      id: formattedId,
-      name: admFullName.trim(),
-      fatherName: admFatherName.trim(),
-      dateOfBirth: admDob,
-      gender: admGender,
-      classGrade: admClass,
-      section: admSection,
-      studentMobile: admStudentMobile.trim() || undefined,
-      guardianName: admGuardianName.trim(),
-      parentMobile: admParentMobile.trim(),
-      parentEmail: admParentEmail.trim() || undefined,
-      address: admAddress.trim(),
-      admissionDate: admAdmissionDate,
-      monthlyTuitionFee: admTuitionFee === '' ? 3500 : Number(admTuitionFee),
-      paidMonths: {}
-    };
+  id: formattedId,
+  name: admFullName.trim(),
+  fatherName: admFatherName.trim(),
+  dateOfBirth: admDob,
+  gender: admGender,
+  classGrade: admClass,
+  section: admSection,
+  studentMobile: admStudentMobile.trim() || undefined,
+  guardianName: admGuardianName.trim(),
+  parentMobile: admParentMobile.trim(),
+  parentEmail: admParentEmail.trim() || undefined,
+  address: admAddress.trim(),
+  admissionDate: admAdmissionDate,
+  monthlyTuitionFee: admTuitionFee === '' ? 3500 : Number(admTuitionFee),
+  paidMonths: {},
+  school_id: currentSchoolId || undefined
+};
 
     // const saveToDb = async () => {
     //   if (isFirebaseConfigured && db) {
@@ -1729,28 +1770,28 @@ useEffect(() => {
     //   }
     // };
 
-    const saveToDb = async () => {
+  const saveToDb = async () => {
   if (isFirebaseConfigured) {
     try {
       const { error } = await supabase
         .from('students')
-        .upsert(cleanUndefined(newStudent));
+        .insert(cleanUndefined(newStudent));  // ⬅️ upsert ki jagah insert
       if (error) throw error;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `students/${formattedId}`);
     }
   } else {
-    // Fallback
     setStudents(prev => [...prev, newStudent]);
   }
 };
     saveToDb();
 
-    // Show success message
-    setToastMessage({
-      type: 'success',
-      text: `Student ${admFullName} has been Admitted Successfully! Student ID is: ${formattedId}`
-    });
+setStudents(prev => [...prev, newStudent]);
+
+setToastMessage({
+  type: 'success',
+  text: `Student ${admFullName} has been Admitted Successfully! Student ID is: ${formattedId}`
+});
 
     // Reset admission state & navigate to Student List
     clearAdmissionForm();
@@ -1834,11 +1875,13 @@ useEffect(() => {
       if (isFirebaseConfigured) {
   const { error } = await supabase
     .from('students')
-    .upsert(cleanUndefined(updatedStudent));
+    .update(cleanUndefined(updatedStudent))
+    .eq('id', editStudentId)
+    .eq('school_id', currentSchoolId);
   if (error) throw error;
-} else {
-  setStudents(prev => prev.map(s => s.id === editStudentId ? updatedStudent : s));
 }
+
+setStudents(prev => prev.map(s => s.id === editStudentId ? updatedStudent : s));
       setIsEditingStudent(false);
       setToastMessage({
         type: 'success',
@@ -1899,20 +1942,21 @@ useEffect(() => {
       const isFullyPaid = tuitionTotal > 0 && cumulativeTuitionPaid >= tuitionTotal;
 
       const newFeePayment: FeePayment = {
-        receiptNo: currentReceiptNo,
-        studentId: matchedSubmissionStudent.id,
-        academicYear: feeYear,
-        month: feeMonth,
-        tuitionFee: currentTuitionPaid,
-        tuitionTotal: tuitionTotal,
-        transportFee: currentTransportPaid,
-        examFee: currentExamPaid,
-        bookletFee: currentBookletPaid,
-        totalPaid: totalCalculatedFee,
-        paymentMethod: paymentMethod,
-        paymentDate: paymentDate,
-        remarks: remarks || undefined
-      };
+  receiptNo: currentReceiptNo,
+  studentId: matchedSubmissionStudent.id,
+  academicYear: feeYear,
+  month: feeMonth,
+  tuitionFee: currentTuitionPaid,
+  tuitionTotal: tuitionTotal,
+  transportFee: currentTransportPaid,
+  examFee: currentExamPaid,
+  bookletFee: currentBookletPaid,
+  totalPaid: totalCalculatedFee,
+  paymentMethod: paymentMethod,
+  paymentDate: paymentDate,
+  remarks: remarks || undefined,
+  school_id: currentSchoolId || undefined
+};
 
       const updatedMonthEntry = isFullyPaid
         ? {
@@ -2018,9 +2062,10 @@ useEffect(() => {
 
     if (Object.keys(studentUpdates).length > 0) {
       const { error: studentErr } = await supabase
-        .from('students')
-        .update(cleanUndefined(studentUpdates))
-        .eq('id', matchedSubmissionStudent.id);
+  .from('students')
+  .update(cleanUndefined(studentUpdates))
+  .eq('id', matchedSubmissionStudent.id)
+  .eq('school_id', currentSchoolId);
       if (studentErr) throw studentErr;
     }
 
@@ -2092,7 +2137,7 @@ useEffect(() => {
       });
 
       setShowPrintOverlay(true);
-
+setPayments(prev => [...prev, newFeePayment]);
       setToastMessage({
         type: 'success',
         text: isFullyPaid
@@ -2505,12 +2550,15 @@ useEffect(() => {
                 </div>
                 <button
                   id="logout-btn"
-                  onClick={() => {
-                    localStorage.removeItem('khyber_academy_session');
-                    setCurrentUser(null);
-                    setActiveTab('dashboard');
-                    setSelectedStudentDetailId(null);
-                  }}
+                  onClick={async () => {
+  await supabase.auth.signOut();
+  localStorage.removeItem('khyber_academy_session');
+  localStorage.removeItem('khyber_school_id');
+  setCurrentUser(null);
+  setCurrentSchoolId(null);
+  setActiveTab('dashboard');
+  setSelectedStudentDetailId(null);
+}}
                   title="Sign Out"
                   className="p-1.5 text-white/60 hover:text-rose-400 hover:bg-white/10 rounded-md transition-colors cursor-pointer shrink-0"
                 >
