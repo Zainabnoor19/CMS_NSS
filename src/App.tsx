@@ -335,6 +335,19 @@ const [currentSchoolId, setCurrentSchoolId] = useState<string | null>(() => {
   return localStorage.getItem('khyber_school_id');
 });
 
+// --- CENTRAL ADMIN PANEL STATE ---
+const [allSchools, setAllSchools] = useState<any[]>([]);
+const [schoolStats, setSchoolStats] = useState<Record<string, { students: number; staff: number; payments: number }>>({});
+const [isPlatformAdmin, setIsPlatformAdmin] = useState<boolean>(false);
+const [showCreateSchoolModal, setShowCreateSchoolModal] = useState<boolean>(false);
+const [newSchoolName, setNewSchoolName] = useState('');
+const [newSchoolSlug, setNewSchoolSlug] = useState('');
+const [newSchoolEmail, setNewSchoolEmail] = useState('');
+const [newSchoolPassword, setNewSchoolPassword] = useState('');
+const [newSchoolPhone, setNewSchoolPhone] = useState('');
+const [newSchoolPlan, setNewSchoolPlan] = useState('trial');
+const [isCreatingSchool, setIsCreatingSchool] = useState(false);
+
 const [loginEmail, setLoginEmail] = useState('');
 const [loginPassword, setLoginPassword] = useState('');
 const [loginError, setLoginError] = useState('');
@@ -344,7 +357,7 @@ const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [students, setStudents] = useState<Student[]>(INITIAL_STUDENTS);
   const [payments, setPayments] = useState<FeePayment[]>(INITIAL_ALL_PAYMENTS);
   const [staff, setStaff] = useState<Staff[]>([]);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'fee_submission' | 'student_list' | 'new_admission' | 'staff_list' | 'add_staff' | 'attendance' | 'attendance_report'>('dashboard');
+const [activeTab, setActiveTab] = useState<'dashboard' | 'fee_submission' | 'student_list' | 'new_admission' | 'staff_list' | 'add_staff' | 'attendance' | 'attendance_report' | 'central_admin'>('dashboard');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [currentDashboardDate, setCurrentDashboardDate] = useState<string>(getTodayDateString());
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -633,6 +646,24 @@ useEffect(() => {
   };
 }, [currentSchoolId]);
 
+useEffect(() => {
+  if (isPlatformAdmin) {
+    loadAllSchools();
+  }
+}, [isPlatformAdmin]);
+
+useEffect(() => {
+  async function checkPlatformAdmin() {
+    if (!currentUser?.user_id) return;
+    const { data } = await supabase
+      .from('platform_admins')
+      .select('user_id')
+      .eq('user_id', currentUser.user_id)
+      .maybeSingle();
+    setIsPlatformAdmin(Boolean(data));
+  }
+  checkPlatformAdmin();
+}, [currentUser?.user_id]);
   // Auto-redirect if regular admin lands on restricted tabs
   useEffect(() => {
     if (currentUser?.role === 'regular_admin' && (activeTab === 'fee_submission' || activeTab === 'new_admission')) {
@@ -679,17 +710,102 @@ useEffect(() => {
       user_id: authData.user.id
     };
 
-    localStorage.setItem('khyber_academy_session', JSON.stringify(session));
+    
+    // check school status
+const { data: schoolStatusData } = await supabase
+  .from('schools')
+  .select('status')
+  .eq('id', userSchoolData.school_id)
+  .maybeSingle();
+console.log('School status check:', schoolStatusData);  
+
+if (schoolStatusData?.status === 'suspended') {
+  console.log('BLOCKING LOGIN - school suspended');  // ⬅️ ye add karo
+  setLoginError('This school account has been suspended. Contact platform admin.');
+  await supabase.auth.signOut();
+  setIsLoggingIn(false);
+  return;
+}
+
+localStorage.setItem('khyber_academy_session', JSON.stringify(session));
     localStorage.setItem('khyber_school_id', userSchoolData.school_id);
 
     setCurrentUser(session);
     setCurrentSchoolId(userSchoolData.school_id);
+
+    // Check if user platform is admin
+const { data: platformAdminData } = await supabase
+  .from('platform_admins')
+  .select('user_id')
+  .eq('user_id', authData.user.id)
+  .maybeSingle();
+
+setIsPlatformAdmin(Boolean(platformAdminData));
     setToastMessage({ type: 'success', text: 'Welcome back!' });
   } catch (err: any) {
     console.error('Login error:', err);
     setLoginError('Login failed. Please try again.');
   } finally {
     setIsLoggingIn(false);
+  }
+};
+
+// --- CENTRAL ADMIN: Load all schools ---
+const loadAllSchools = async () => {
+  const { data: schoolsData, error } = await supabase
+    .from('schools')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error || !schoolsData) return;
+
+  setAllSchools(schoolsData);
+
+  const stats: Record<string, { students: number; staff: number; payments: number }> = {};
+
+  for (const school of schoolsData) {
+    const [studentsRes, staffRes, paymentsRes] = await Promise.all([
+      supabase.from('students').select('id', { count: 'exact', head: true }).eq('school_id', school.id),
+      supabase.from('staff').select('id', { count: 'exact', head: true }).eq('school_id', school.id),
+      supabase.from('payments').select('receiptNo', { count: 'exact', head: true }).eq('school_id', school.id),
+    ]);
+
+    stats[school.id] = {
+      students: studentsRes.count || 0,
+      staff: staffRes.count || 0,
+      payments: paymentsRes.count || 0,
+    };
+  }
+
+  setSchoolStats(stats);
+};
+
+// --- CENTRAL ADMIN: Create new school (Edge Function call) ---
+const handleCreateSchool = async (schoolData: {
+  name: string;
+  slug: string;
+  email: string;
+  password: string;
+  phone?: string;
+  plan?: string;
+}) => {
+  try {
+    const { data, error } = await supabase.functions.invoke('create-school', {
+      body: schoolData
+    });
+
+    if (error) throw error;
+
+    setToastMessage({
+      type: 'success',
+      text: `School ${schoolData.name} created successfully!`
+    });
+
+    return data;
+  } catch (err: any) {
+    console.error('Create school error:', err);
+    alert('Error creating school: ' + (err.message || 'Unknown error'));
+    return null;
   }
 };
 
@@ -919,7 +1035,7 @@ useEffect(() => {
 
     let promotedCount = 0;
 
-    // Ek-ek student ko update karo
+    // update student
     for (const student of studentsToPromote) {
       const nextClass = getNextClass(student.classGrade);
       if (nextClass) {
@@ -2530,6 +2646,24 @@ setPayments(prev => [...prev, newFeePayment]);
                 <span>New Admission</span>
               </button>
             )}
+            {isPlatformAdmin && (
+  <button
+    id="nav-btn-central-admin"
+    onClick={() => {
+      setActiveTab('central_admin');
+      setSelectedStudentDetailId(null);
+      setSelectedStaffDetailId(null);
+      setIsMobileSidebarOpen(false);
+    }}
+    className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'central_admin'
+      ? 'bg-white text-[#1B2D5B] shadow-sm'
+      : 'text-white/80 hover:bg-white/10 hover:text-white'
+      }`}
+  >
+    <ShieldCheck className="w-4 h-4 shrink-0" />
+    <span>Central Admin</span>
+  </button>
+)}
           </nav>
 
           {/* Logged in User Profile Info & Sign Out */}
@@ -2640,7 +2774,9 @@ setPayments(prev => [...prev, newFeePayment]);
                               ? 'Attendance Management'
                               : activeTab === 'attendance_report'
                                 ? 'Attendance Report'
-                                : 'New Admission Form'}
+                               : activeTab === 'central_admin'
+  ? 'Central Admin Panel'
+  : 'New Admission Form'}
             </h2>
           </div>
 
@@ -3377,7 +3513,299 @@ setPayments(prev => [...prev, newFeePayment]);
                 </div>
               )}
             </motion.div>
-          ) : activeTab === 'dashboard' ? (
+          ) : activeTab === 'central_admin' ? (
+  /* =========================================================
+     WINDOW — CENTRAL ADMIN PANEL
+     ========================================================= */
+  <motion.div
+    id="window-central-admin"
+    initial={{ opacity: 0, y: 15 }}
+    animate={{ opacity: 1, y: 0 }}
+    className="max-w-6xl mx-auto space-y-6"
+  >
+    {/* Header */}
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div>
+        <h3 className="text-lg font-bold text-[#1B2D5B]">Central Admin Panel</h3>
+        <p className="text-xs text-slate-400 mt-0.5">Manage all registered schools and their accounts</p>
+      </div>
+      <button
+        onClick={() => setShowCreateSchoolModal(true)}
+        className="inline-flex items-center space-x-2 px-4 py-2 bg-[#1B2D5B] hover:bg-[#142247] text-white rounded-lg text-xs font-semibold shadow-sm transition-all uppercase tracking-wider cursor-pointer"
+      >
+        <Plus className="w-4 h-4" />
+        <span>Create New School</span>
+      </button>
+    </div>
+
+    {/* Schools List */}
+    <div className="bg-white border border-slate-100 shadow-sm rounded-xl overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left">
+          <thead className="bg-slate-50 border-b border-slate-100">
+            <tr>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">School</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Plan</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Status</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider text-center">Students</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider text-center">Staff</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider text-center">Payments</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider text-center">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {allSchools.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-400">
+                  No schools found.
+                </td>
+              </tr>
+            ) : (
+              allSchools.map(school => (
+                <tr key={school.id} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-3">
+                    <div className="text-sm font-semibold text-slate-800">{school.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono">{school.slug}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-semibold uppercase">
+                      {school.subscription_plan || 'trial'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                      school.status === 'active'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : school.status === 'suspended'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-amber-100 text-amber-700'
+                    }`}>
+                      {school.status || 'active'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-center text-sm font-bold text-slate-700">
+                    {schoolStats[school.id]?.students ?? 0}
+                  </td>
+                  <td className="px-4 py-3 text-center text-sm font-bold text-slate-700">
+                    {schoolStats[school.id]?.staff ?? 0}
+                  </td>
+                  <td className="px-4 py-3 text-center text-sm font-bold text-slate-700">
+                    {schoolStats[school.id]?.payments ?? 0}
+                  </td>
+                  <td className="px-4 py-3">
+  <div className="flex items-center gap-1.5">
+    <select
+      value={school.subscription_plan || 'trial'}
+      onChange={async (e) => {
+        const newPlan = e.target.value;
+        const { error } = await supabase
+          .from('schools')
+          .update({ subscription_plan: newPlan })
+          .eq('id', school.id);
+        if (!error) {
+          setToastMessage({ type: 'success', text: `Plan updated to ${newPlan}` });
+          loadAllSchools();
+        }
+      }}
+      className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-semibold cursor-pointer"
+    >
+      <option value="trial">Trial</option>
+      <option value="basic">Basic</option>
+      <option value="pro">Pro</option>
+      <option value="enterprise">Enterprise</option>
+    </select>
+    <button
+  onClick={async () => {
+    const newPassword = prompt(`Enter new password for ${school.name} admin:`);
+    if (!newPassword || newPassword.length < 6) {
+      alert('Password must be at least 6 characters.');
+      return;
+    }
+
+    // School ke admin ka user_id nikalo
+    const { data: userSchool } = await supabase
+      .from('user_schools')
+      .select('user_id')
+      .eq('school_id', school.id)
+      .maybeSingle();
+
+    if (!userSchool) {
+      alert('No admin user found for this school.');
+      return;
+    }
+
+    // Edge Function se password reset karo
+    const { data, error } = await supabase.functions.invoke('reset-password', {
+      body: { user_id: userSchool.user_id, password: newPassword }
+    });
+
+    if (error || !data?.success) {
+      alert('Error: ' + (error?.message || data?.error || 'Password reset failed'));
+      return;
+    }
+
+    setToastMessage({ type: 'success', text: `Password reset for ${school.name} admin` });
+  }}
+  className="px-2 py-1 rounded-lg text-[10px] font-semibold uppercase cursor-pointer bg-slate-100 text-slate-700 hover:bg-slate-200"
+>
+  Reset Password
+</button>
+
+    <button
+      onClick={async () => {
+        const newStatus = school.status === 'active' ? 'suspended' : 'active';
+        const { error } = await supabase
+          .from('schools')
+          .update({ status: newStatus })
+          .eq('id', school.id);
+        if (!error) {
+          setToastMessage({ type: 'success', text: `School ${newStatus}` });
+          loadAllSchools();
+        }
+      }}
+      className={`px-2 py-1 rounded-lg text-[10px] font-semibold uppercase cursor-pointer ${
+        school.status === 'active'
+          ? 'bg-rose-100 text-rose-700 hover:bg-rose-200'
+          : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+      }`}
+    >
+      {school.status === 'active' ? 'Suspend' : 'Activate'}
+    </button>
+  </div>
+</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    {/* Create School Modal */}
+    {showCreateSchoolModal && (
+      <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h4 className="text-base font-bold text-[#1B2D5B]">Create New School</h4>
+            <button
+              onClick={() => setShowCreateSchoolModal(false)}
+              className="p-1 text-slate-400 hover:text-slate-800 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setIsCreatingSchool(true);
+              const result = await handleCreateSchool({
+                name: newSchoolName,
+                slug: newSchoolSlug,
+                email: newSchoolEmail,
+                password: newSchoolPassword,
+                phone: newSchoolPhone,
+                plan: newSchoolPlan,
+              });
+              setIsCreatingSchool(false);
+              if (result) {
+                setShowCreateSchoolModal(false);
+                setNewSchoolName('');
+                setNewSchoolSlug('');
+                setNewSchoolEmail('');
+                setNewSchoolPassword('');
+                setNewSchoolPhone('');
+                setNewSchoolPlan('trial');
+                loadAllSchools();
+              }
+            }}
+            className="space-y-3"
+          >
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">School Name</label>
+              <input
+                type="text"
+                value={newSchoolName}
+                onChange={(e) => setNewSchoolName(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Slug (unique)</label>
+              <input
+                type="text"
+                value={newSchoolSlug}
+                onChange={(e) => setNewSchoolSlug(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Admin Email</label>
+              <input
+                type="email"
+                value={newSchoolEmail}
+                onChange={(e) => setNewSchoolEmail(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Admin Password</label>
+              <input
+                type="password"
+                value={newSchoolPassword}
+                onChange={(e) => setNewSchoolPassword(e.target.value)}
+                required
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Phone (optional)</label>
+              <input
+                type="text"
+                value={newSchoolPhone}
+                onChange={(e) => setNewSchoolPhone(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Plan</label>
+              <select
+                value={newSchoolPlan}
+                onChange={(e) => setNewSchoolPlan(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none cursor-pointer"
+              >
+                <option value="trial">Trial</option>
+                <option value="basic">Basic</option>
+                <option value="pro">Pro</option>
+                <option value="enterprise">Enterprise</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateSchoolModal(false)}
+                className="flex-1 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold uppercase tracking-wider cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isCreatingSchool}
+                className="flex-1 px-4 py-2 bg-[#1B2D5B] hover:bg-[#142247] text-white rounded-lg text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-75"
+              >
+                {isCreatingSchool ? 'Creating...' : 'Create School'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    )}
+  </motion.div>
+          ): activeTab === 'dashboard' ? (
             /* =========================================================
                WINDOW 0 — ACCOUNTS DASHBOARD OVERVIEW
                ========================================================= */
