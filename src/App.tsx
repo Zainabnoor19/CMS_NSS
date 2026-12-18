@@ -335,6 +335,20 @@ const [currentSchoolId, setCurrentSchoolId] = useState<string | null>(() => {
   return localStorage.getItem('khyber_school_id');
 });
 
+const [currentSchoolName, setCurrentSchoolName] = useState<string>(() => {
+  return localStorage.getItem('khyber_school_name') || 'School';
+});
+// --- CURRENT SCHOOL PLAN STATE ---
+const [currentSchoolPlan, setCurrentSchoolPlan] = useState<{
+  id: string;
+  name: string;
+  max_students: number | null;
+  max_staff: number | null;
+  attendance_enabled: boolean;
+  reports_enabled: boolean;
+  fee_collection_enabled: boolean;
+} | null>(null);
+
 // --- CENTRAL ADMIN PANEL STATE ---
 const [allSchools, setAllSchools] = useState<any[]>([]);
 const [schoolStats, setSchoolStats] = useState<Record<string, { students: number; staff: number; payments: number }>>({});
@@ -661,9 +675,85 @@ useEffect(() => {
       .eq('user_id', currentUser.user_id)
       .maybeSingle();
     setIsPlatformAdmin(Boolean(data));
+    if (data) {
+      setActiveTab('central_admin');
+    }
   }
   checkPlatformAdmin();
 }, [currentUser?.user_id]);
+// Page load par school ka naam load karo
+useEffect(() => {
+  async function loadSchoolName() {
+    if (!currentSchoolId) return;
+    const { data } = await supabase
+      .from('schools')
+      .select('name')
+      .eq('id', currentSchoolId)
+      .maybeSingle();
+    if (data?.name) {
+      localStorage.setItem('khyber_school_name', data.name);
+      setCurrentSchoolName(data.name);
+    }
+  }
+  loadSchoolName();
+}, [currentSchoolId]);
+// load current school plan on page load
+useEffect(() => {
+  async function loadCurrentPlan() {
+    if (!currentSchoolId) return;
+    
+    const { data: schoolData } = await supabase
+      .from('schools')
+      .select('subscription_plan')
+      .eq('id', currentSchoolId)
+      .maybeSingle();
+
+    if (schoolData?.subscription_plan) {
+      const { data: planData } = await supabase
+        .from('plans')
+        .select('*')
+        .eq('id', schoolData.subscription_plan)
+        .maybeSingle();
+
+      if (planData) {
+        setCurrentSchoolPlan(planData);
+      }
+    }
+  }
+  loadCurrentPlan();
+}, [currentSchoolId]);
+
+// Plan ko har 30 second mein refresh karo (plan change turant reflect ho)
+useEffect(() => {
+  if (!currentSchoolId) return;
+
+  const interval = setInterval(async () => {
+    const { data: schoolData } = await supabase
+      .from('schools')
+      .select('subscription_plan')
+      .eq('id', currentSchoolId)
+      .maybeSingle();
+
+    if (schoolData?.subscription_plan) {
+      const { data: planData } = await supabase
+        .from('plans')
+        .select('*')
+        .eq('id', schoolData.subscription_plan)
+        .maybeSingle();
+
+      if (planData) {
+        setCurrentSchoolPlan(prev => {
+          // Sirf tab update karo jab plan actually badla ho
+          if (prev?.id !== planData.id) return planData;
+          return prev;
+        });
+      }
+    }
+  }, 30000); // 30 seconds
+
+  return () => clearInterval(interval);
+}, [currentSchoolId]);
+
   // Auto-redirect if regular admin lands on restricted tabs
   useEffect(() => {
     if (currentUser?.role === 'regular_admin' && (activeTab === 'fee_submission' || activeTab === 'new_admission')) {
@@ -683,19 +773,47 @@ useEffect(() => {
       password: loginPassword
     });
 
+    // 2. Pehle authError check
     if (authError || !authData.user) {
       setLoginError('Invalid email or password combination.');
       setIsLoggingIn(false);
       return;
     }
 
-    // 2. User ka school_id nikalo
+    // 3. Platform admin check — user_schools se PEHLE
+    const { data: platformCheck } = await supabase
+      .from('platform_admins')
+      .select('user_id')
+      .eq('user_id', authData.user.id)
+      .maybeSingle();
+
+    if (platformCheck) {
+      // Platform admin — school_id ki zaroorat nahi
+      const session = {
+        email: authData.user.email || loginEmail,
+        role: 'super_admin' as const,
+        user_id: authData.user.id
+      };
+      localStorage.setItem('khyber_academy_session', JSON.stringify(session));
+      localStorage.removeItem('khyber_school_id');
+      setCurrentUser(session);
+      setIsPlatformAdmin(true);
+      localStorage.removeItem('khyber_school_name');
+setCurrentSchoolName('Central Admin Panel');
+      setCurrentSchoolId(null);
+      setActiveTab('central_admin');
+      setToastMessage({ type: 'success', text: 'Welcome, Platform Admin!' });
+      setIsLoggingIn(false);
+      return;
+    }
+
+    // 4. Platform admin nahi — normal school flow
     const { data: userSchoolData, error: schoolError } = await supabase
       .from('user_schools')
       .select('school_id, role')
       .eq('user_id', authData.user.id)
       .eq('is_active', true)
-.maybeSingle();  
+      .maybeSingle();
 
     if (schoolError || !userSchoolData) {
       setLoginError('No school assigned to this account. Contact admin.');
@@ -703,44 +821,60 @@ useEffect(() => {
       return;
     }
 
-    // 3. Session save karo
+    // 5. School status check
+    const { data: schoolStatusData } = await supabase
+      .from('schools')
+      .select('status')
+      .eq('id', userSchoolData.school_id)
+      .maybeSingle();
+
+    if (schoolStatusData?.status === 'suspended') {
+      setLoginError('This school account has been suspended. Contact platform admin.');
+      await supabase.auth.signOut();
+      setIsLoggingIn(false);
+      return;
+    }
+
+    // 6. School session save
     const session = {
       email: authData.user.email || loginEmail,
       role: userSchoolData.role === 'school_admin' ? 'super_admin' as const : 'regular_admin' as const,
       user_id: authData.user.id
     };
-
-    
-    // check school status
-const { data: schoolStatusData } = await supabase
+    localStorage.setItem('khyber_academy_session', JSON.stringify(session));
+    localStorage.setItem('khyber_school_id', userSchoolData.school_id);
+    // School ka naam load karo
+const { data: schoolNameData } = await supabase
   .from('schools')
-  .select('status')
+  .select('name')
   .eq('id', userSchoolData.school_id)
   .maybeSingle();
-console.log('School status check:', schoolStatusData);  
 
-if (schoolStatusData?.status === 'suspended') {
-  console.log('BLOCKING LOGIN - school suspended');  // ⬅️ ye add karo
-  setLoginError('This school account has been suspended. Contact platform admin.');
-  await supabase.auth.signOut();
-  setIsLoggingIn(false);
-  return;
+if (schoolNameData?.name) {
+  localStorage.setItem('khyber_school_name', schoolNameData.name);
+  setCurrentSchoolName(schoolNameData.name);
 }
-
-localStorage.setItem('khyber_academy_session', JSON.stringify(session));
-    localStorage.setItem('khyber_school_id', userSchoolData.school_id);
-
     setCurrentUser(session);
     setCurrentSchoolId(userSchoolData.school_id);
 
-    // Check if user platform is admin
-const { data: platformAdminData } = await supabase
-  .from('platform_admins')
-  .select('user_id')
-  .eq('user_id', authData.user.id)
-  .maybeSingle();
+    // 7. Plan load
+    const { data: schoolPlanData } = await supabase
+      .from('schools')
+      .select('subscription_plan')
+      .eq('id', userSchoolData.school_id)
+      .maybeSingle();
 
-setIsPlatformAdmin(Boolean(platformAdminData));
+    if (schoolPlanData?.subscription_plan) {
+      const { data: planData } = await supabase
+        .from('plans')
+        .select('*')
+        .eq('id', schoolPlanData.subscription_plan)
+        .maybeSingle();
+      if (planData) {
+        setCurrentSchoolPlan(planData);
+      }
+    }
+
     setToastMessage({ type: 'success', text: 'Welcome back!' });
   } catch (err: any) {
     console.error('Login error:', err);
@@ -1540,7 +1674,11 @@ const handleCreateSchool = async (schoolData: {
 
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
-
+// Plan limit check: max staff
+if (currentSchoolPlan?.max_staff && staff.length >= currentSchoolPlan.max_staff) {
+  setAdmStaffFormError(`Staff limit reached (${currentSchoolPlan.max_staff}). Upgrade your plan to add more staff.`);
+  return;
+}
     if (!admStaffFullName.trim()) {
       setAdmStaffFormError("Staff Full Name is required.");
       return;
@@ -1839,7 +1977,11 @@ setToastMessage({
       setAdmFormError("Residential Address is required.");
       return;
     }
-
+// Plan limit check: max students
+if (currentSchoolPlan?.max_students && students.length >= currentSchoolPlan.max_students) {
+  setAdmFormError(`Student limit reached (${currentSchoolPlan.max_students}). Upgrade your plan to add more students.`);
+  return;
+}
     // Auto-generate student ID: YYNNNN based on the admission year.
     const admissionYear = new Date(admAdmissionDate).getFullYear();
     const nextSeq = students.reduce((highest, student) => {
@@ -2510,7 +2652,9 @@ setPayments(prev => [...prev, newFeePayment]);
                 <School className="w-5 h-5" />
               </div>
               <div>
-                <h1 className="font-bold text-sm tracking-tight leading-none text-white">National School System</h1>
+<h1 className="font-bold text-sm tracking-tight leading-none text-white">
+  {isPlatformAdmin ? 'Central Admin Panel' : currentSchoolName}
+</h1>
                 <p className="text-[9px] text-white/50 tracking-wider uppercase mt-1">central management system</p>
               </div>
             </div>
@@ -2527,145 +2671,163 @@ setPayments(prev => [...prev, newFeePayment]);
           </div>
 
           {/* Nav Links */}
-          <nav className="px-3 py-3 space-y-1">
-            <button
-              id="nav-btn-dashboard"
-              onClick={() => {
-                setActiveTab('dashboard');
-                setSelectedStudentDetailId(null);
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'dashboard' && !selectedStudentDetailId
-                ? 'bg-white text-[#1B2D5B] shadow-sm'
-                : 'text-white/80 hover:bg-white/10 hover:text-white'
-                }`}
-            >
-              <Grid className="w-4 h-4 shrink-0" />
-              <span>Dashboard</span>
-            </button>
+<nav className="px-3 py-3 space-y-1">
+  {isPlatformAdmin ? (
+    // Platform admin — sirf Central Admin button
+    <button
+      id="nav-btn-central-admin"
+      onClick={() => {
+        setActiveTab('central_admin');
+        setIsMobileSidebarOpen(false);
+      }}
+      className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'central_admin'
+        ? 'bg-white text-[#1B2D5B] shadow-sm'
+        : 'text-white/80 hover:bg-white/10 hover:text-white'
+        }`}
+    >
+      <ShieldCheck className="w-4 h-4 shrink-0" />
+      <span>Central Admin</span>
+    </button>
+  ) : (
+    // School admin — saare school buttons
+    <>
+      <button
+        id="nav-btn-dashboard"
+        onClick={() => {
+          setActiveTab('dashboard');
+          setSelectedStudentDetailId(null);
+          setIsMobileSidebarOpen(false);
+        }}
+        className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'dashboard' && !selectedStudentDetailId
+          ? 'bg-white text-[#1B2D5B] shadow-sm'
+          : 'text-white/80 hover:bg-white/10 hover:text-white'
+          }`}
+      >
+        <Grid className="w-4 h-4 shrink-0" />
+        <span>Dashboard</span>
+      </button>
 
-            {currentUser?.role === 'super_admin' && (
-              <button
-                id="nav-btn-fee"
-                onClick={() => {
-                  setActiveTab('fee_submission');
-                  setSelectedStudentDetailId(null);
-                  setIsMobileSidebarOpen(false);
-                }}
-                className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'fee_submission' && !selectedStudentDetailId
-                  ? 'bg-white text-[#1B2D5B] shadow-sm'
-                  : 'text-white/80 hover:bg-white/10 hover:text-white'
-                  }`}
-              >
-                <ReceiptText className="w-4 h-4 shrink-0" />
-                <span>Fee Collection</span>
-              </button>
-            )}
+      {currentUser?.role === 'super_admin' && (
+        <button
+          id="nav-btn-fee"
+          onClick={() => {
+            setActiveTab('fee_submission');
+            setSelectedStudentDetailId(null);
+            setIsMobileSidebarOpen(false);
+          }}
+          className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'fee_submission' && !selectedStudentDetailId
+            ? 'bg-white text-[#1B2D5B] shadow-sm'
+            : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+        >
+          <ReceiptText className="w-4 h-4 shrink-0" />
+          <span>Fee Collection</span>
+        </button>
+      )}
 
-            <button
-              id="nav-btn-students"
-              onClick={() => {
-                setActiveTab('student_list');
-                setSelectedStudentDetailId(null); // Clean view list
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'student_list' && !selectedStudentDetailId
-                ? 'bg-white text-[#1B2D5B] shadow-sm'
-                : 'text-white/80 hover:bg-white/10 hover:text-white'
-                }`}
-            >
-              <GraduationCap className="w-4 h-4 shrink-0" />
-              <span>Student Registry</span>
-            </button>
+      <button
+        id="nav-btn-students"
+        onClick={() => {
+          setActiveTab('student_list');
+          setSelectedStudentDetailId(null);
+          setIsMobileSidebarOpen(false);
+        }}
+        className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'student_list' && !selectedStudentDetailId
+          ? 'bg-white text-[#1B2D5B] shadow-sm'
+          : 'text-white/80 hover:bg-white/10 hover:text-white'
+          }`}
+      >
+        <GraduationCap className="w-4 h-4 shrink-0" />
+        <span>Student Registry</span>
+      </button>
 
-            <button
-              id="nav-btn-staff"
-              onClick={() => {
-                setActiveTab('staff_list');
-                setSelectedStaffDetailId(null);
-                setSelectedStudentDetailId(null);
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'staff_list' && !selectedStaffDetailId
-                ? 'bg-white text-[#1B2D5B] shadow-sm'
-                : 'text-white/80 hover:bg-white/10 hover:text-white'
-                }`}
-            >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Staff Registry</span>
-            </button>
+      <button
+        id="nav-btn-staff"
+        onClick={() => {
+          setActiveTab('staff_list');
+          setSelectedStaffDetailId(null);
+          setSelectedStudentDetailId(null);
+          setIsMobileSidebarOpen(false);
+        }}
+        className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'staff_list' && !selectedStaffDetailId
+          ? 'bg-white text-[#1B2D5B] shadow-sm'
+          : 'text-white/80 hover:bg-white/10 hover:text-white'
+          }`}
+      >
+        <Users className="w-4 h-4 shrink-0" />
+        <span>Staff Registry</span>
+      </button>
 
-            <button
-              id="nav-btn-attendance"
-              onClick={() => {
-                setActiveTab('attendance');
-                setSelectedStaffDetailId(null);
-                setSelectedStudentDetailId(null);
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'attendance'
-                ? 'bg-white text-[#1B2D5B] shadow-sm'
-                : 'text-white/80 hover:bg-white/10 hover:text-white'
-                }`}
-            >
-              <ClipboardCheck className="w-4 h-4 shrink-0" />
-              <span>Attendance</span>
-            </button>
+      <button
+        id="nav-btn-attendance"
+        disabled={!currentSchoolPlan?.attendance_enabled && !isPlatformAdmin}
+        onClick={() => {
+          if (!currentSchoolPlan?.attendance_enabled && !isPlatformAdmin) {
+            setToastMessage({ type: 'info', text: 'Attendance is not available in your plan. Upgrade to Pro.' });
+            return;
+          }
+          setActiveTab('attendance');
+          setSelectedStaffDetailId(null);
+          setSelectedStudentDetailId(null);
+          setIsMobileSidebarOpen(false);
+        }}
+        className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${
+          !currentSchoolPlan?.attendance_enabled && !isPlatformAdmin
+            ? 'text-white/30 cursor-not-allowed'
+            : activeTab === 'attendance'
+              ? 'bg-white text-[#1B2D5B] shadow-sm'
+              : 'text-white/80 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <ClipboardCheck className="w-4 h-4 shrink-0" />
+        <span>Attendance</span>
+      </button>
 
-            <button
-              id="nav-btn-attendance-report"
-              onClick={() => {
-                setActiveTab('attendance_report');
-                setSelectedStaffDetailId(null);
-                setSelectedStudentDetailId(null);
-                setIsMobileSidebarOpen(false);
-              }}
-              className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'attendance_report'
-                ? 'bg-white text-[#1B2D5B] shadow-sm'
-                : 'text-white/80 hover:bg-white/10 hover:text-white'
-                }`}
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>Attendance Report</span>
-            </button>
+      <button
+        id="nav-btn-attendance-report"
+        disabled={!currentSchoolPlan?.reports_enabled && !isPlatformAdmin}
+        onClick={() => {
+          if (!currentSchoolPlan?.reports_enabled && !isPlatformAdmin) {
+            setToastMessage({ type: 'info', text: 'Reports are not available in your plan. Upgrade to Pro.' });
+            return;
+          }
+          setActiveTab('attendance_report');
+          setSelectedStaffDetailId(null);
+          setSelectedStudentDetailId(null);
+          setIsMobileSidebarOpen(false);
+        }}
+        className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${
+          !currentSchoolPlan?.reports_enabled && !isPlatformAdmin
+            ? 'text-white/30 cursor-not-allowed'
+            : activeTab === 'attendance_report'
+              ? 'bg-white text-[#1B2D5B] shadow-sm'
+              : 'text-white/80 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <FileSpreadsheet className="w-4 h-4 shrink-0" />
+        <span>Attendance Report</span>
+      </button>
 
-            {currentUser?.role === 'super_admin' && (
-              <button
-                id="nav-btn-admission"
-                onClick={() => {
-                  setActiveTab('new_admission');
-                  setSelectedStudentDetailId(null);
-                  setIsMobileSidebarOpen(false);
-                }}
-                className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'new_admission' && !selectedStudentDetailId
-                  ? 'bg-white text-[#1B2D5B] shadow-sm'
-                  : 'text-white/80 hover:bg-white/10 hover:text-white'
-                  }`}
-              >
-                <UserPlus className="w-4 h-4 shrink-0" />
-                <span>New Admission</span>
-              </button>
-            )}
-            {isPlatformAdmin && (
-  <button
-    id="nav-btn-central-admin"
-    onClick={() => {
-      setActiveTab('central_admin');
-      setSelectedStudentDetailId(null);
-      setSelectedStaffDetailId(null);
-      setIsMobileSidebarOpen(false);
-    }}
-    className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'central_admin'
-      ? 'bg-white text-[#1B2D5B] shadow-sm'
-      : 'text-white/80 hover:bg-white/10 hover:text-white'
-      }`}
-  >
-    <ShieldCheck className="w-4 h-4 shrink-0" />
-    <span>Central Admin</span>
-  </button>
-)}
-          </nav>
-
+      {currentUser?.role === 'super_admin' && (
+        <button
+          id="nav-btn-admission"
+          onClick={() => {
+            setActiveTab('new_admission');
+            setSelectedStudentDetailId(null);
+            setIsMobileSidebarOpen(false);
+          }}
+          className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'new_admission' && !selectedStudentDetailId
+            ? 'bg-white text-[#1B2D5B] shadow-sm'
+            : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+        >
+          <UserPlus className="w-4 h-4 shrink-0" />
+          <span>New Admission</span>
+        </button>
+      )}
+    </>
+  )}
+</nav>
           {/* Logged in User Profile Info & Sign Out */}
           {currentUser && (
             <div className="px-4 py-2 mx-3 border-t border-white/10 space-y-2.5">
@@ -2688,8 +2850,11 @@ setPayments(prev => [...prev, newFeePayment]);
   await supabase.auth.signOut();
   localStorage.removeItem('khyber_academy_session');
   localStorage.removeItem('khyber_school_id');
+  localStorage.removeItem('khyber_school_name');
+setCurrentSchoolName('School');
   setCurrentUser(null);
   setCurrentSchoolId(null);
+    setIsPlatformAdmin(false); 
   setActiveTab('dashboard');
   setSelectedStudentDetailId(null);
 }}
