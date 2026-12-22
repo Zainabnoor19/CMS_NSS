@@ -91,6 +91,12 @@ export interface Student {
   photoUrl?: string;
   paidMonths: Record<string, any>;
   school_id?: string;
+  pendingFeeUpdate?: {
+    newFee: number;
+    effectiveMonth: string;
+    effectiveYear: number;
+    setAt: string;
+  }
 }
 
 export interface Staff {

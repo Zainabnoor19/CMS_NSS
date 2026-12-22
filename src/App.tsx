@@ -338,6 +338,15 @@ const [currentSchoolId, setCurrentSchoolId] = useState<string | null>(() => {
 const [currentSchoolName, setCurrentSchoolName] = useState<string>(() => {
   return localStorage.getItem('khyber_school_name') || 'School';
 });
+
+// --- CLASS FEE MANAGEMENT STATE ---
+const [classFees, setClassFees] = useState<any[]>([]);
+const [classFeeHistory, setClassFeeHistory] = useState<any[]>([]);
+const [feeMgmtClass, setFeeMgmtClass] = useState<string>('Class 1');
+const [feeMgmtAmount, setFeeMgmtAmount] = useState<string>('');
+const [feeMgmtApplyMode, setFeeMgmtApplyMode] = useState<'future' | 'all'>('future');
+const [feeMgmtEffectiveDate, setFeeMgmtEffectiveDate] = useState<string>(getTodayDateString());
+const [isUpdatingClassFee, setIsUpdatingClassFee] = useState<boolean>(false);
 // --- CURRENT SCHOOL PLAN STATE ---
 const [currentSchoolPlan, setCurrentSchoolPlan] = useState<{
   id: string;
@@ -371,7 +380,7 @@ const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [students, setStudents] = useState<Student[]>(INITIAL_STUDENTS);
   const [payments, setPayments] = useState<FeePayment[]>(INITIAL_ALL_PAYMENTS);
   const [staff, setStaff] = useState<Staff[]>([]);
-const [activeTab, setActiveTab] = useState<'dashboard' | 'fee_submission' | 'student_list' | 'new_admission' | 'staff_list' | 'add_staff' | 'attendance' | 'attendance_report' | 'central_admin'>('dashboard');
+const [activeTab, setActiveTab] = useState<'dashboard' | 'fee_submission' | 'student_list' | 'new_admission' | 'staff_list' | 'add_staff' | 'attendance' | 'attendance_report' | 'central_admin' | 'class_fee_management'>('dashboard');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [currentDashboardDate, setCurrentDashboardDate] = useState<string>(getTodayDateString());
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -723,7 +732,14 @@ useEffect(() => {
   loadCurrentPlan();
 }, [currentSchoolId]);
 
-// Plan ko har 30 second mein refresh karo (plan change turant reflect ho)
+// Load Class fees when school or tab change
+useEffect(() => {
+  if (currentSchoolId) {
+    loadClassFees();
+  }
+}, [currentSchoolId, activeTab]);
+
+// Refresh plan on every 30 sec
 useEffect(() => {
   if (!currentSchoolId) return;
 
@@ -881,6 +897,131 @@ if (schoolNameData?.name) {
     setLoginError('Login failed. Please try again.');
   } finally {
     setIsLoggingIn(false);
+  }
+};
+
+// --- CLASS FEE: Load current fees & history ---
+const loadClassFees = async () => {
+  if (!currentSchoolId) return;
+
+  const { data: feesData, error: feesErr } = await supabase
+    .from('class_fees')
+    .select('*')
+    .eq('school_id', currentSchoolId)
+    .order('class_grade');
+
+  console.log('Class fees loaded:', feesData, 'Error:', feesErr);  // ⬅️ ye add karo
+
+  if (feesData) setClassFees(feesData);
+
+  const { data: historyData } = await supabase
+    .from('class_fee_history')
+    .select('*')
+    .eq('school_id', currentSchoolId)
+    .order('created_at', { ascending: false });
+
+  if (historyData) setClassFeeHistory(historyData);
+};
+
+// --- CLASS FEE: Class ke hisaab se fee dhoondo (admission ke liye) ---
+const getConfiguredFeeForClass = (classGrade: string): number | null => {
+  const found = classFees.find(f => f.class_grade === classGrade);
+  if (found) return Number(found.monthly_fee);
+  return null;
+};
+
+// --- CLASS FEE: Update class fee (future months + history) ---
+const handleUpdateClassFee = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (!currentSchoolId) return;
+
+  const newFee = Number(feeMgmtAmount);
+  if (!newFee || newFee <= 0) {
+    alert('Please enter a valid fee amount.');
+    return;
+  }
+
+  setIsUpdatingClassFee(true);
+  try {
+    const existing = classFees.find(f => f.class_grade === feeMgmtClass);
+    const previousFee = existing ? Number(existing.monthly_fee) : 0;
+
+    // 1. class_fees mein save/update karo
+    const { error: feeErr } = await supabase
+      .from('class_fees')
+      .upsert(
+        {
+          school_id: currentSchoolId,
+          class_grade: feeMgmtClass,
+          monthly_fee: newFee,
+          effective_date: feeMgmtEffectiveDate,
+          updated_by: currentUser?.email || 'Admin',
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'school_id,class_grade' }
+      );
+    if (feeErr) throw feeErr;
+
+    // 2. History save karo — effective month/year ke saath
+    const effDate = new Date(feeMgmtEffectiveDate);
+    const effMonth = getCurrentMonthName();
+    const effYear = effDate.getFullYear();
+
+    if (previousFee > 0 && previousFee !== newFee) {
+      await supabase.from('class_fee_history').insert({
+        school_id: currentSchoolId,
+        class_grade: feeMgmtClass,
+        previous_fee: previousFee,
+        new_fee: newFee,
+        effective_date: feeMgmtEffectiveDate,
+        effective_month: effMonth,
+        effective_year: effYear,
+        updated_by: currentUser?.email || 'Admin'
+      });
+    }
+
+    // 3. Existing students ke liye naya fee "pendingFeeUpdate" set karo
+    //    (current month ka fee purana rahega, future months par naya lagega)
+    if (feeMgmtApplyMode === 'all' && previousFee > 0 && previousFee !== newFee) {
+      // Un students ko dhoondo is class mein jinka fee purani hai
+      const { data: studentsToUpdate } = await supabase
+        .from('students')
+        .select('*')
+        .eq('school_id', currentSchoolId)
+        .eq('classGrade', feeMgmtClass)
+        .eq('monthlyTuitionFee', previousFee);
+
+      if (studentsToUpdate) {
+        for (const stu of studentsToUpdate) {
+          // Student ka pendingFeeUpdate set karo (monthlyTuitionFee abhi purana hi rahega)
+          await supabase
+            .from('students')
+            .update({
+              pendingFeeUpdate: {
+                newFee: newFee,
+                effectiveMonth: getCurrentMonthName(),  // agle mahine se apply
+                effectiveYear: effDate.getFullYear(),
+                setAt: new Date().toISOString()
+              }
+            } as any)
+            .eq('id', stu.id)
+            .eq('school_id', currentSchoolId);
+        }
+      }
+    }
+
+    setToastMessage({
+      type: 'success',
+      text: `${feeMgmtClass} fee updated to Rs. ${newFee.toLocaleString()}. New admissions will get the new fee; existing students will get it from next month.`
+    });
+
+    setFeeMgmtAmount('');
+    await loadClassFees();
+  } catch (err: any) {
+    console.error('Class fee update error:', err);
+    alert('Error updating class fee: ' + err.message);
+  } finally {
+    setIsUpdatingClassFee(false);
   }
 };
 
@@ -1246,21 +1387,37 @@ const handleCreateSchool = async (schoolData: {
     return students.find(s => s.id.toLowerCase() === feeStudentId.trim().toLowerCase()) || null;
   }, [feeStudentId, students]);
 
-  // Keep fee form in sync when matched student changes
-  useEffect(() => {
-    if (matchedSubmissionStudent) {
-      const studentFee = matchedSubmissionStudent.monthlyTuitionFee ?? 3500;
-      const monthRecord = selectedYearPaidMonths[feeMonth];
-      if (monthRecord?.partiallyPaid && !monthRecord?.paid && monthRecord.tuitionRemaining) {
-        setReceivedTuitionAmount(monthRecord.tuitionRemaining);
-        setTuitionAmount(monthRecord.tuitionTotal ?? studentFee);
-      } else {
-        setTuitionAmount(studentFee);
-        setReceivedTuitionAmount(studentFee);
+// Keep fee form in sync when matched student changes
+useEffect(() => {
+  if (matchedSubmissionStudent) {
+    let studentFee = matchedSubmissionStudent.monthlyTuitionFee ?? 3500;
+
+    // Check karo ke student ka pendingFeeUpdate hai aur selected month usse aage hai
+    const pendingUpdate = (matchedSubmissionStudent as any)?.pendingFeeUpdate;
+    if (pendingUpdate) {
+      const selectedMonthIndex = ALL_MONTHS.indexOf(feeMonth);
+      const effectiveMonthIndex = ALL_MONTHS.indexOf(pendingUpdate.effectiveMonth);
+      const selectedYear = feeYear;
+      const effectiveYear = pendingUpdate.effectiveYear;
+
+      if (
+        selectedYear > effectiveYear ||
+        (selectedYear === effectiveYear && selectedMonthIndex > effectiveMonthIndex)
+      ) {
+        studentFee = pendingUpdate.newFee;
       }
     }
-  }, [matchedSubmissionStudent?.id, matchedSubmissionStudent?.monthlyTuitionFee]);
 
+    const monthRecord = selectedYearPaidMonths[feeMonth];
+    if (monthRecord?.partiallyPaid && !monthRecord?.paid && monthRecord.tuitionRemaining) {
+      setReceivedTuitionAmount(monthRecord.tuitionRemaining);
+      setTuitionAmount(monthRecord.tuitionTotal ?? studentFee);
+    } else {
+      setTuitionAmount(studentFee);
+      setReceivedTuitionAmount(studentFee);
+    }
+  }
+}, [matchedSubmissionStudent?.id, matchedSubmissionStudent?.monthlyTuitionFee, feeMonth, feeYear]);
   // Dynamically resolve paid months mapping for the selected academic feeYear
   const selectedYearPaidMonths = useMemo(() => {
     if (!matchedSubmissionStudent) return {};
@@ -1568,6 +1725,15 @@ const handleCreateSchool = async (schoolData: {
   const [admAdmissionDate, setAdmAdmissionDate] = useState<string>(getTodayDateString());
   const [admTuitionFee, setAdmTuitionFee] = useState<number | ''>(3500);
   const [admFormError, setAdmFormError] = useState<string | null>(null);
+// auto-set configured fee when class select
+useEffect(() => {
+  if (admClass && classFees.length > 0) {
+    const configured = getConfiguredFeeForClass(admClass);
+    if (configured !== null) {
+      setAdmTuitionFee(configured);
+    }
+  }
+}, [admClass, classFees]);
 
   // --- STAFF REGISTRY FORM STATE ---
   const [admStaffFullName, setAdmStaffFullName] = useState<string>('');
@@ -1993,6 +2159,13 @@ if (currentSchoolPlan?.max_students && students.length >= currentSchoolPlan.max_
     }, 0) + 1;
     const formattedId = buildStudentId(admissionYear, nextSeq);
 
+    // Fee check: Class fee should be configured
+const configuredFee = getConfiguredFeeForClass(admClass);
+if (configuredFee === null) {
+  setAdmFormError(`No fee configured for ${admClass}. Please ask admin to set the class fee first.`);
+  return;
+}
+
     // Construct new student
     const newStudent: Student = {
   id: formattedId,
@@ -2008,7 +2181,7 @@ if (currentSchoolPlan?.max_students && students.length >= currentSchoolPlan.max_
   parentEmail: admParentEmail.trim() || undefined,
   address: admAddress.trim(),
   admissionDate: admAdmissionDate,
-  monthlyTuitionFee: admTuitionFee === '' ? 3500 : Number(admTuitionFee),
+  monthlyTuitionFee: configuredFee,
   paidMonths: {},
   school_id: currentSchoolId || undefined
 };
@@ -2185,10 +2358,37 @@ setStudents(prev => prev.map(s => s.id === editStudentId ? updatedStudent : s));
 
     try {
       const currentTuitionPaid = tuitionChecked ? Number(receivedTuitionAmount || 0) : 0;
+
+      // Check karo ke student ka pendingFeeUpdate hai aur current month usse aage hai
+// let effectiveTuitionTotal = Number(tuitionAmount || 0);
+// const pendingUpdate = (matchedSubmissionStudent as any)?.pendingFeeUpdate;
+// if (pendingUpdate) {
+//   const currentMonthIndex = ALL_MONTHS.indexOf(feeMonth);
+//   const effectiveMonthIndex = ALL_MONTHS.indexOf(pendingUpdate.effectiveMonth);
+//   const currentYear = feeYear;
+//   const effectiveYear = pendingUpdate.effectiveYear;
+
+//   // Agar current month, effective month se aage hai (ya effective year se aage), to naya fee apply karo
+//   if (
+//     currentYear > effectiveYear ||
+//     (currentYear === effectiveYear && currentMonthIndex > effectiveMonthIndex)
+//   ) {
+//     effectiveTuitionTotal = pendingUpdate.newFee;
+//     // Student ka monthlyTuitionFee bhi update kar do (future ke liye)
+//     await supabase
+//       .from('students')
+//       .update({
+//         monthlyTuitionFee: pendingUpdate.newFee,
+//         pendingFeeUpdate: null
+//       })
+//       .eq('id', matchedSubmissionStudent.id)
+//       .eq('school_id', currentSchoolId);
+//   }
+// }
       const currentTransportPaid = transportChecked ? Number(transportAmount || 0) : 0;
       const currentExamPaid = examChecked ? Number(examAmount || 0) : 0;
       const currentBookletPaid = bookletChecked ? Number(bookletAmount || 0) : 0;
-      const tuitionTotal = Number(tuitionAmount || 0);
+const tuitionTotal = Number(tuitionAmount || 0);
       const previousTuitionPaid = partialPaymentInfo?.tuitionPaid ?? 0;
       const previousTransportPaid = existingMonthRecord?.transportPaid ?? 0;
       const previousExamPaid = existingMonthRecord?.examPaid ?? 0;
@@ -2326,6 +2526,28 @@ setStudents(prev => prev.map(s => s.id === editStudentId ? updatedStudent : s));
   .eq('school_id', currentSchoolId);
       if (studentErr) throw studentErr;
     }
+
+    // Agar student ke paas pendingFeeUpdate tha aur ye month usse aage hai, to ab monthlyTuitionFee update karo
+const pendingUpdate = (matchedSubmissionStudent as any)?.pendingFeeUpdate;
+if (pendingUpdate) {
+  const currentMonthIndex = ALL_MONTHS.indexOf(feeMonth);
+  const effectiveMonthIndex = ALL_MONTHS.indexOf(pendingUpdate.effectiveMonth);
+  if (
+    feeYear > pendingUpdate.effectiveYear ||
+    (feeYear === pendingUpdate.effectiveYear && currentMonthIndex > effectiveMonthIndex)
+  ) {
+    // Student ka monthlyTuitionFee update karo aur pendingFeeUpdate clear karo
+    const { error: updateErr } = await supabase
+      .from('students')
+      .update({
+        monthlyTuitionFee: pendingUpdate.newFee,
+        pendingFeeUpdate: null
+      })
+      .eq('id', matchedSubmissionStudent.id)
+      .eq('school_id', currentSchoolId);
+    if (updateErr) console.error('Pending fee update error:', updateErr);
+  }
+}
 
     console.log(`Successfully logged fee payment ${currentReceiptNo} and updated student ${matchedSubmissionStudent.id} in Supabase.`);
   } catch (err: any) {
@@ -2723,7 +2945,24 @@ setPayments(prev => [...prev, newFeePayment]);
           <ReceiptText className="w-4 h-4 shrink-0" />
           <span>Fee Collection</span>
         </button>
+        
       )}
+
+      <button
+  id="nav-btn-class-fee"
+  onClick={() => {
+    setActiveTab('class_fee_management');
+    setSelectedStudentDetailId(null);
+    setIsMobileSidebarOpen(false);
+  }}
+  className={`w-full flex items-center space-x-3 px-3.5 py-2.5 rounded-full text-[11px] font-semibold uppercase tracking-wider transition-all duration-150 ${activeTab === 'class_fee_management' && !selectedStudentDetailId
+    ? 'bg-white text-[#1B2D5B] shadow-sm'
+    : 'text-white/80 hover:bg-white/10 hover:text-white'
+    }`}
+>
+  <School className="w-4 h-4 shrink-0" />
+  <span>Class Fee Management</span>
+</button>
 
       <button
         id="nav-btn-students"
@@ -2939,9 +3178,11 @@ setCurrentSchoolName('School');
                               ? 'Attendance Management'
                               : activeTab === 'attendance_report'
                                 ? 'Attendance Report'
-                               : activeTab === 'central_admin'
-  ? 'Central Admin Panel'
-  : 'New Admission Form'}
+                                : activeTab === 'class_fee_management'
+                                 ? 'Class Fee Management'
+                                 : activeTab === 'central_admin'
+                                  ? 'Central Admin Panel'
+                                  : 'New Admission Form'}
             </h2>
           </div>
 
@@ -3678,6 +3919,182 @@ setCurrentSchoolName('School');
                 </div>
               )}
             </motion.div>
+            ) : activeTab === 'class_fee_management' ? (
+  /* =========================================================
+     WINDOW — CLASS FEE MANAGEMENT
+     ========================================================= */
+  <motion.div
+    id="window-class-fee"
+    initial={{ opacity: 0, y: 15 }}
+    animate={{ opacity: 1, y: 0 }}
+    className="max-w-6xl mx-auto space-y-6"
+  >
+    {/* Header */}
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div>
+        <h3 className="text-lg font-bold text-[#1B2D5B]">Class Fee Management</h3>
+        <p className="text-xs text-slate-400 mt-0.5">Configure monthly fees for each class. Fees are automatically assigned during student admission.</p>
+      </div>
+    </div>
+
+    {/* Class Fee Overview Table */}
+    <div className="bg-white border border-slate-100 shadow-sm rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <h4 className="font-bold text-[#1B2D5B] text-sm">Class Fee Overview</h4>
+        <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">Default monthly fees</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left">
+          <thead className="bg-slate-50 border-b border-slate-100">
+            <tr>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Class</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Current Monthly Fee</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Last Updated</th>
+              <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Updated By</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {admissionClassGrades.map(cls => {
+              const feeRec = classFees.find(f => f.class_grade === cls);
+              return (
+                <tr key={cls} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-3 text-sm font-semibold text-slate-800">{cls}</td>
+                  <td className="px-4 py-3 text-sm font-mono font-bold text-[#1B2D5B]">
+                    {feeRec ? `Rs. ${Number(feeRec.monthly_fee).toLocaleString()}` : 'Not Set'}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-500 font-mono">
+                    {feeRec ? new Date(feeRec.updated_at).toLocaleDateString() : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-500">
+                    {feeRec ? feeRec.updated_by : '—'}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    {/* Update Class Fee Form */}
+    <div className="bg-white border border-slate-100 shadow-sm rounded-xl p-6 space-y-4">
+      <h4 className="font-bold text-[#1B2D5B] text-sm">Update Class Fee</h4>
+      <form onSubmit={handleUpdateClassFee} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Select Class</label>
+          <select
+            value={feeMgmtClass}
+            onChange={(e) => setFeeMgmtClass(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none cursor-pointer"
+          >
+            {admissionClassGrades.map(cls => (
+              <option key={cls} value={cls}>{cls}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">New Monthly Fee (PKR)</label>
+          <input
+            type="number"
+            value={feeMgmtAmount}
+            onChange={(e) => setFeeMgmtAmount(e.target.value)}
+            placeholder="e.g. 3000"
+            required
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Effective Date</label>
+          <input
+            type="date"
+            value={feeMgmtEffectiveDate}
+            onChange={(e) => setFeeMgmtEffectiveDate(e.target.value)}
+            required
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-semibold focus:border-[#1B2D5B] focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Apply To</label>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="radio"
+                name="feeApplyMode"
+                value="future"
+                checked={feeMgmtApplyMode === 'future'}
+                onChange={() => setFeeMgmtApplyMode('future')}
+              />
+              New admissions and future fee records only
+            </label>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="radio"
+                name="feeApplyMode"
+                value="all"
+                checked={feeMgmtApplyMode === 'all'}
+                onChange={() => setFeeMgmtApplyMode('all')}
+              />
+              Also update existing students from next month
+            </label>
+          </div>
+        </div>
+
+        <div className="md:col-span-2 flex justify-end">
+          <button
+            type="submit"
+            disabled={isUpdatingClassFee}
+            className="inline-flex items-center gap-2 px-5 py-2 bg-[#1B2D5B] hover:bg-[#142247] text-white rounded-lg text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-60"
+          >
+            <Check className="w-4 h-4" />
+            <span>{isUpdatingClassFee ? 'Updating...' : 'Update Fee'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+
+    {/* Fee History */}
+    <div className="bg-white border border-slate-100 shadow-sm rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-100">
+        <h4 className="font-bold text-[#1B2D5B] text-sm">Fee History</h4>
+        <p className="text-xs text-slate-400 mt-0.5">Past fee changes for this school.</p>
+      </div>
+      {classFeeHistory.length === 0 ? (
+        <div className="p-8 text-center text-sm text-slate-400">
+          No fee changes recorded yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-slate-50 border-b border-slate-100">
+              <tr>
+                <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Class</th>
+                <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Previous Fee</th>
+                <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">New Fee</th>
+                <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Effective Date</th>
+                <th className="px-4 py-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Updated By</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {classFeeHistory.map(h => (
+                <tr key={h.id} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-3 text-sm font-semibold text-slate-800">{h.class_grade}</td>
+                  <td className="px-4 py-3 text-sm font-mono text-slate-600">Rs. {Number(h.previous_fee).toLocaleString()}</td>
+                  <td className="px-4 py-3 text-sm font-mono font-bold text-emerald-700">Rs. {Number(h.new_fee).toLocaleString()}</td>
+                  <td className="px-4 py-3 text-xs font-mono text-slate-500">
+                    {h.effective_date ? new Date(h.effective_date).toLocaleDateString() : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-500">{h.updated_by}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  </motion.div>
           ) : activeTab === 'central_admin' ? (
   /* =========================================================
      WINDOW — CENTRAL ADMIN PANEL
@@ -5769,7 +6186,7 @@ setCurrentSchoolName('School');
                             id="admission-tuition-fee"
                             type="number"
                             value={admTuitionFee}
-                            onChange={(e) => setAdmTuitionFee(e.target.value === '' ? '' : Number(e.target.value))}
+                            readOnly                    
                             placeholder="3500"
                             className="w-full px-4 py-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#1B2D5B] focus:outline-none text-sm text-slate-800 transition-all font-mono"
                           />
