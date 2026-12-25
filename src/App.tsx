@@ -344,7 +344,6 @@ const [classFees, setClassFees] = useState<any[]>([]);
 const [classFeeHistory, setClassFeeHistory] = useState<any[]>([]);
 const [feeMgmtClass, setFeeMgmtClass] = useState<string>('Class 1');
 const [feeMgmtAmount, setFeeMgmtAmount] = useState<string>('');
-const [feeMgmtApplyMode, setFeeMgmtApplyMode] = useState<'future' | 'all'>('future');
 const [feeMgmtEffectiveDate, setFeeMgmtEffectiveDate] = useState<string>(getTodayDateString());
 const [isUpdatingClassFee, setIsUpdatingClassFee] = useState<boolean>(false);
 // --- CURRENT SCHOOL PLAN STATE ---
@@ -981,9 +980,7 @@ const handleUpdateClassFee = async (e: React.FormEvent) => {
     }
 
     // 3. Existing students ke liye naya fee "pendingFeeUpdate" set karo
-    //    (current month ka fee purana rahega, future months par naya lagega)
-    if (feeMgmtApplyMode === 'all' && previousFee > 0 && previousFee !== newFee) {
-      // Un students ko dhoondo is class mein jinka fee purani hai
+if (previousFee > 0 && previousFee !== newFee) {
       const { data: studentsToUpdate } = await supabase
         .from('students')
         .select('*')
@@ -4016,7 +4013,7 @@ setCurrentSchoolName('School');
           />
         </div>
 
-        <div>
+        {/* <div>
           <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Apply To</label>
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
@@ -4040,7 +4037,7 @@ setCurrentSchoolName('School');
               Also update existing students from next month
             </label>
           </div>
-        </div>
+        </div> */}
 
         <div className="md:col-span-2 flex justify-end">
           <button
